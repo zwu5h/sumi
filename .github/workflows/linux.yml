@@ -1,0 +1,66 @@
+name: Linux desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ['linux/**', 'docs/linux.md', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', 'docs/linux.md', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: linux/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0
+          pip install 'PySide6==6.11.2'
+          npm --prefix linux ci
+          npm --prefix linux run build
+      - run: QT_QPA_PLATFORM=offscreen python3 linux/smoke_test.py
+      - run: ./linux/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sumi-linux
+          path: linux/build/dist/*
+          if-no-files-found: error
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sumi-linux
+          path: dist
+      - name: Publish new Linux version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat linux/VERSION)
+          tag="linux-v$version"
+          if gh release view "$tag" --json isDraft --jq '.isDraft == false' | grep -qx true; then
+            exit 0
+          fi
+          gh release create "$tag" "dist/sumi-linux-$version.tar.gz" dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "Sumi for Linux $version" \
+            --notes-file linux/release-notes.md

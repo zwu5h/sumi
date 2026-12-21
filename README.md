@@ -1,6 +1,8 @@
 # Sumi
 
-A simple manga reader for iPhone and iPad. Requires iOS/iPadOS 17 or later.
+A simple manga reader for iPhone, iPad and Linux. The mobile app requires iOS/iPadOS 17 or later.
+
+For the desktop preview, see [Sumi for Linux](docs/linux.md) for downloads, installation, and build instructions.
 
 ## Features
 
@@ -29,7 +31,7 @@ Sumi runs on your iPhone or iPad; your computer is used for installation.
 
 With a free Apple Account, refresh the app every seven days. See the [Sideloadly FAQ](https://sideloadly.io/faq.html) for automatic refresh and troubleshooting.
 
-### Linux
+### Sideload to iOS from Linux
 
 1. Install [Sideloader](https://github.com/Dadoum/Sideloader#how-to-install) and its `libimobiledevice`, `libplist`, and OpenSSL dependencies as described in its guide.
 2. Connect your iPhone or iPad by USB, unlock it, and trust the computer.

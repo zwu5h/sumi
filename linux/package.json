@@ -1,0 +1,17 @@
+{
+  "name": "sumi-linux-runtime",
+  "private": true,
+  "scripts": {
+    "build": "mkdir -p build && esbuild dom.mjs --bundle --format=iife --global-name=SumiDOM --define:global=globalThis --target=es2020 --outfile=build/dom.js && esbuild runtime.mjs --bundle --platform=node --format=cjs --target=node22 --outfile=build/runtime.cjs"
+  },
+  "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
+    "fast-text-encoding": "1.0.6",
+    "linkedom": "0.18.12",
+    "quickjs-emscripten-core": "0.32.0",
+    "whatwg-url": "14.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
