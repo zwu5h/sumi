@@ -1,6 +1,6 @@
 # Sumi for Linux
 
-Sumi for Linux is a desktop manga and PDF reader. Version 0.1.0 is a preview.
+Sumi for Linux is a desktop manga and PDF reader. Version 0.1.1 is a preview.
 
 ## Install
 
@@ -20,22 +20,25 @@ python3 -m venv .venv
 export SUMI_PYTHON="$PWD/.venv/bin/python"
 ```
 
-Download the tarball and `SHA256SUMS.txt` from the [Linux release](https://github.com/zwu5h/sumi/releases/tag/linux-v0.1.0). In the download directory:
+Download the tarball and `SHA256SUMS.txt` from the [Linux release](https://github.com/zwu5h/sumi/releases/tag/linux-v0.1.1). In the download directory:
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar -xzf sumi-linux-0.1.0.tar.gz
-cd sumi-linux-0.1.0
+tar -xzf sumi-linux-0.1.1.tar.gz
+cd sumi-linux-0.1.1
 ./sumi
 ```
 
 ## Read on Linux
 
+The sidebar follows the iOS app's Library, Discover, Updates, Downloads and Settings. It collapses to icons in narrower windows and hides while reading. Use Ctrl+1 through Ctrl+5 to switch sections, Ctrl+F to search the library, Ctrl+O to import a PDF, and F11 to toggle fullscreen.
+
 - **Library → Import PDF** copies a PDF into your library for offline reading. The PDF reader supports single-page and continuous modes, zoom, and automatic resume.
 - **Sources → Add repository** accepts a Sumi Source API v1 HTTPS index. For example, use `https://raw.githubusercontent.com/zwu5h/sumi/main/extensions/mangadex/repository.json` for the public MangaDex index. Open the index, review the extension's hosts and author, then install it.
 - **Discover** opens a source catalog with search, pagination and source-provided filters. Open a title, then a chapter. **Save to library** enables chapter and page resume. Left and Right keys turn pages according to the reader's direction setting.
+- **Updates** opens the latest chapter list for a saved online title. **Downloads** shows your imported PDFs. **Settings** includes appearance, reading direction and PDF layout.
 - Data is stored locally in `$XDG_DATA_HOME/sumi` (defaults to `~/.local/share/sumi`). Back up that directory with Sumi closed.
-- The preview uses its own desktop library. iOS library migration, multiple profiles, automatic sync, cover grids and continuous mode for online chapters are unavailable. Online pages need a connection.
+- The preview uses its own desktop library. iOS library migration, multiple profiles, automatic sync and continuous mode for online chapters are unavailable. Online pages need a connection.
 
 Extensions run in a separate QuickJS process with no direct file or network APIs. Sumi checks the script checksum before installation and restricts HTTPS requests and redirects to approved public hosts. Each action has execution and request limits. Extension servers receive requests such as searches and chapter IDs. See [the Source API](https://github.com/zwu5h/sumi/blob/main/docs/sources.md) for the shared format.
 

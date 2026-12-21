@@ -5,29 +5,35 @@ import json
 import os
 import shutil
 import sys
+from time import time
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QLockFile, QRunnable, QSize, Qt, QThreadPool, QTimer, QObject, Signal
-from PySide6.QtGui import QGuiApplication, QIcon, QImageReader, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QImageReader, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QMessageBox, QPushButton, QScrollArea, QWidget, QVBoxLayout,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QWidget, QVBoxLayout,
 )
 
 import backend
+from appearance import Aero, BOOK_DATA, COVER_DATA, Shelf, style_sheet, sumi_icon
 
 
-def label(text=""):
-    widget = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
+def label(text="", role=""):
+    widget = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True, objectName=role)
     widget.setText(text)
     return widget
 
 
-def button(text, callback):
+def button(text, callback, icon="", primary=False):
     widget = QPushButton(text)
+    if icon:
+        widget.setIcon(sumi_icon(icon))
+    if primary:
+        widget.setProperty("primary", True)
     widget.clicked.connect(callback)
     return widget
 
@@ -36,6 +42,48 @@ def add_row(widget, text, data):
     item = QListWidgetItem(text)
     item.setData(Qt.ItemDataRole.UserRole, data)
     widget.addItem(item)
+
+
+def search_field(prompt):
+    field = QLineEdit(placeholderText=prompt, clearButtonEnabled=True, frame=False)
+    field.setAccessibleName(prompt)
+    search = QAction(sumi_icon("edit-find"), prompt, field)
+    field.addAction(search, QLineEdit.ActionPosition.LeadingPosition)
+    return field
+
+
+def panel(name="Glass"):
+    widget = QWidget(objectName=name)
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(17, 15, 17, 15)
+    layout.setSpacing(10)
+    return widget, layout
+
+
+def empty_state(icon, title, description):
+    widget, layout = panel()
+    layout.setContentsMargins(22, 24, 22, 24)
+    graphic = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+    graphic.setPixmap(sumi_icon(icon).pixmap(38, 38))
+    layout.addWidget(graphic)
+    for text, role in [(title, "Section"), (description, "Muted")]:
+        line = label(text, role)
+        line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(line)
+    return widget
+
+
+def book_state(item):
+    if item.get("finished"):
+        return "Completed"
+    if item.get("last_read") or item.get("chapter") or item.get("page", 0):
+        return "Reading"
+    return "Unread"
+
+
+def logo_path():
+    packed = backend.ROOT / "sumi-logo.png"
+    return packed if packed.is_file() else backend.ROOT.parent / "Sources/Sumi/Resources/sumi-logo.png"
 
 
 class Job(QRunnable):
@@ -61,36 +109,86 @@ class Window(QMainWindow):
         self.screen = 0
         self.pdf_reader = None
         self.jobs = set()
+        self.covers = {}
+        self.cover_jobs = 0
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(4)
         self.setWindowTitle("Sumi")
-        self.resize(1060, 800)
-        container = QWidget()
-        outer = QVBoxLayout(container)
-        nav = QHBoxLayout()
-        nav.addWidget(button("Library", self.library))
-        nav.addWidget(button("Discover", self.discover))
-        nav.addWidget(button("Sources", self.sources))
-        nav.addStretch()
-        theme = QComboBox()
-        theme.addItems(["System", "Light", "Dark"])
-        theme.setAccessibleName("Color theme")
-        theme.setCurrentText(self.store.data["theme"])
-        theme.currentTextChanged.connect(self.theme)
-        nav.addWidget(theme)
-        outer.addLayout(nav)
+        self.setMinimumSize(720, 550)
+        self.resize(1120, 790)
+        self.canvas = Aero()
+        outer = QHBoxLayout(self.canvas)
+        outer.setContentsMargins(20, 20, 24, 20)
+        outer.setSpacing(24)
+        self.sidebar, sidebar = panel("SideRail")
+        sidebar.setContentsMargins(12, 15, 12, 12)
+        sidebar.setSpacing(6)
+        self.brand = label("Sumi", "Brand")
+        brand_row = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(logo_path())).pixmap(40, 40))
+        brand_row.addWidget(logo)
+        brand_row.addWidget(self.brand, 1)
+        sidebar.addLayout(brand_row)
+        sidebar.addSpacing(15)
+        self.nav = {}
+        self.nav_group = QButtonGroup(self)
+        for index, (name, icon, navigate) in enumerate((
+            ("Library", "bookmarks", self.library),
+            ("Discover", "edit-find", self.discover),
+            ("Updates", "view-history", self.updates),
+            ("Downloads", "folder-download", self.downloads),
+            ("Settings", "preferences-system", self.settings),
+        ), start=1):
+            entry = button(name, navigate, icon)
+            entry.setCheckable(True)
+            entry.setProperty("nav", True)
+            entry.setToolTip(f"{name} (Ctrl+{index})")
+            entry.setAccessibleName(name)
+            entry.setIconSize(QSize(20, 20))
+            self.nav_group.addButton(entry)
+            self.nav[name] = entry
+            sidebar.addWidget(entry)
+            QShortcut(QKeySequence(f"Ctrl+{index}"), self).activated.connect(navigate)
+        sidebar.addStretch()
+        QShortcut(QKeySequence("F11"), self).activated.connect(self.fullscreen)
+        outer.addWidget(self.sidebar)
         self.content = QWidget()
         outer.addWidget(self.content, 1)
-        self.setCentralWidget(container)
-        self.theme(theme.currentText())
+        self.setCentralWidget(self.canvas)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
+        self.theme(self.store.data["theme"])
         self.library()
+
+    def fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().width() < 875
+        self.sidebar.setFixedWidth(66 if compact else 192)
+        self.brand.setVisible(not compact)
+        for name, entry in self.nav.items():
+            entry.setText("" if compact else name)
 
     def theme(self, value):
         schemes = {"System": Qt.ColorScheme.Unknown, "Light": Qt.ColorScheme.Light, "Dark": Qt.ColorScheme.Dark}
-        QGuiApplication.styleHints().setColorScheme(schemes[value])
         if self.store.data["theme"] != value:
             self.store.data["theme"] = value
             self.store.save()
+        QGuiApplication.styleHints().setColorScheme(schemes[value])
+        self.apply_theme()
+
+    def apply_theme(self, _=None):
+        mode = self.store.data["theme"]
+        dark = mode == "Dark" or (mode == "System" and
+                                  QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+        self.canvas.dark = dark
+        self.setStyleSheet(style_sheet(dark))
+        self.canvas.update()
 
     def close_pdf(self):
         if self.pdf_reader:
@@ -103,23 +201,37 @@ class Window(QMainWindow):
         self.pool.clear()
         super().closeEvent(event)
 
-    def view(self, title, back=None):
+    def view(self, title, back=None, *, tab=None, reader=False):
         self.close_pdf()
         self.screen += 1
         self.statusBar().clearMessage()
+        self.sidebar.setVisible(not reader)
+        if tab:
+            self.nav[tab].setChecked(True)
         replacement = QWidget()
         self.centralWidget().layout().replaceWidget(self.content, replacement)
         self.content.hide()
         self.content.deleteLater()
         self.content = replacement
-        panel = QVBoxLayout(replacement)
+        frame = QHBoxLayout(replacement)
+        frame.setContentsMargins(0, 0, 0, 0)
+        body = QWidget()
+        if not reader:
+            body.setMaximumWidth(1100)
+        frame.addStretch()
+        frame.addWidget(body, 10)
+        frame.addStretch()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(13)
+        header = QHBoxLayout()
         if back:
-            control = button("Back", back)
-            panel.addWidget(control, alignment=Qt.AlignmentFlag.AlignLeft)
-        heading = label(title)
-        heading.setStyleSheet("font-size: 24px; font-weight: 600;")
-        panel.addWidget(heading)
-        return panel
+            control = button("Back", back, "go-previous")
+            header.addWidget(control)
+            QShortcut(QKeySequence("Esc"), replacement).activated.connect(back)
+        header.addWidget(label(title, "Section" if reader else "PageTitle"), 1)
+        layout.addLayout(header)
+        return layout
 
     def async_run(self, action, callback, status=None, failed=None, current=None):
         screen = self.screen
@@ -152,43 +264,242 @@ class Window(QMainWindow):
         box.exec()
 
     def library(self):
-        view = self.view("Library")
+        view = self.view("Library", tab="Library")
         controls = QHBoxLayout()
-        controls.addWidget(button("Import PDF…", self.import_pdf))
-        search = QLineEdit(placeholderText="Find in library")
-        search.setAccessibleName("Find in library")
+        search = search_field("Search collection")
         controls.addWidget(search, 1)
         order = QComboBox()
         order.setAccessibleName("Library sort order")
-        order.addItems(["Title A–Z", "Title Z–A", "Recently added"])
+        order.addItems(["Recently added", "Title A–Z", "Title Z–A"])
         controls.addWidget(order)
-        listing = QListWidget()
-        remove = button("Remove selected", lambda: self.remove_title(listing.currentItem()))
-        controls.addWidget(remove)
+        controls.addWidget(button("Import PDF…", self.import_pdf, "list-add", primary=True))
         view.addLayout(controls)
-        view.addWidget(listing, 1)
+        QShortcut(QKeySequence("Ctrl+F"), self.content).activated.connect(search.setFocus)
+        QShortcut(QKeySequence("Ctrl+O"), self.content).activated.connect(self.import_pdf)
+
+        feature, feature_layout = panel()
         entries = self.store.data["library"]
+        if entries:
+            recent, book = max(reversed(entries.items()), key=lambda pair: pair[1].get("last_read", 0))
+            feature_row = QHBoxLayout()
+            icon = QLabel()
+            icon.setPixmap(QIcon(str(logo_path())).pixmap(53, 53))
+            feature_row.addWidget(icon)
+            title = QVBoxLayout()
+            state = book_state(book)
+            action = {"Reading": "Continue reading", "Completed": "Completed", "Unread": "Start reading"}[state]
+            title.addWidget(label(action, "Accent"))
+            title.addWidget(label(book["title"], "Section"))
+            feature_row.addLayout(title, 1)
+            feature_row.addWidget(button("Open", lambda: self.open_saved(recent), "go-next", primary=True))
+            feature_layout.addLayout(feature_row)
+        view.addWidget(feature)
+
+        bar = QHBoxLayout()
+        selection = QButtonGroup(self.content)
+        for index, name in enumerate(("All", "Reading", "Unread", "Completed")):
+            control = button(name, lambda: None)
+            control.setCheckable(True)
+            selection.addButton(control, index)
+            bar.addWidget(control)
+        selection.button(0).setChecked(True)
+        bar.addStretch()
+        count = label("", "Muted")
+        bar.addWidget(count)
+        view.addLayout(bar)
+        listing = Shelf(lambda: self.canvas.dark)
+        listing.setAccessibleName("Library covers")
+        view.addWidget(listing, 1)
+        blank = empty_state("bookmarks", "No titles", "Import a PDF or save a title from Discover.")
+        no_matches = empty_state("edit-find", "No matches", "Try another search or reading filter.")
+        view.addWidget(blank)
+        view.addWidget(no_matches)
+        air = QWidget()
+        view.addWidget(air, 1)
+        self.load_visible_covers(listing)
 
         def update():
             listing.clear()
-            ordered = list(entries.items())
-            if order.currentIndex() == 2:
-                ordered.reverse()
-            else:
-                ordered.sort(key=lambda pair: pair[1]["title"].casefold(), reverse=order.currentIndex() == 1)
+            ordered = list(reversed(entries.items()))
+            if order.currentIndex() > 0:
+                ordered.sort(key=lambda pair: pair[1]["title"].casefold(), reverse=order.currentIndex() == 2)
+            query = search.text().casefold().strip()
+            filter_text = selection.checkedButton().text()
             for ident, item in ordered:
-                if search.text().casefold() in item["title"].casefold():
-                    kind = "PDF" if "pdf" in item else item.get("author") or "Online"
-                    add_row(listing, f'{item["title"]}  ·  {kind}', ident)
+                matches = query in item["title"].casefold() or query in item.get("author", "").casefold()
+                if matches and (filter_text == "All" or filter_text == book_state(item)):
+                    listing.add_book(item, ident)
+            total = listing.count()
+            count.setText(f"{total} {'title' if total == 1 else 'titles'}")
+            listing.setVisible(total > 0)
+            blank.setVisible(not entries)
+            no_matches.setVisible(bool(entries) and not total)
+            air.setVisible(not total)
+            feature.setVisible(bool(entries) and not query and filter_text == "All")
+            listing.visible_changed.emit()
+
+        def context_menu(position):
+            selection = listing.itemAt(position)
+            if selection:
+                self.saved_menu(selection)
 
         search.textChanged.connect(update)
+        selection.idClicked.connect(update)
         order.currentIndexChanged.connect(update)
         listing.itemActivated.connect(lambda item: self.open_saved(item.data(Qt.ItemDataRole.UserRole)))
-        view.addWidget(button("Open selected", lambda: listing.currentItem() and
-                              self.open_saved(listing.currentItem().data(Qt.ItemDataRole.UserRole))))
-        if not entries:
-            view.addWidget(label("Import a PDF or save a title from Discover."))
+        listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        listing.customContextMenuRequested.connect(context_menu)
         update()
+
+    def saved_menu(self, item, back=None):
+        menu = QMenu(self)
+        menu.addAction(sumi_icon("document-open"), "Open",
+                       lambda: self.open_saved(item.data(Qt.ItemDataRole.UserRole), back))
+        menu.addAction(sumi_icon("edit-delete"), "Remove from library",
+                       lambda: self.remove_title(item, back))
+        menu.exec(QCursor.pos())
+
+    def load_visible_covers(self, shelf, source=None):
+        timer = QTimer(shelf, interval=200)
+        children = self.store.data["sources"]
+
+        def load():
+            if not shelf.isVisible() or shelf.count() == 0:
+                return
+            viewport = shelf.viewport().rect()
+            for index in range(shelf.count()):
+                item = shelf.item(index)
+                if item.data(COVER_DATA) is not None or not viewport.intersects(shelf.visualItemRect(item)):
+                    continue
+                book = item.data(BOOK_DATA)
+                pdf = book.get("pdf")
+                url = book.get("cover")
+                entry = source or children.get(book.get("sourceID"))
+                if not pdf and (not entry or not url):
+                    continue
+                key = ("pdf", pdf) if pdf else (entry["manifest"]["id"], url)
+                if key in self.covers:
+                    cover = self.covers[key]
+                    if cover is not None:
+                        item.setData(COVER_DATA, cover)
+                    continue
+                if pdf:
+                    cover = self.pdf_cover(pdf)
+                    self.remember_cover(key, cover)
+                    if cover is not None:
+                        item.setData(COVER_DATA, cover)
+                    return
+                if self.cover_jobs >= 2:
+                    return
+                self.covers[key] = None
+                self.cover_jobs += 1
+                job = Job(lambda entry=entry, url=url: decode_image(entry, url, thumbnail=True))
+                self.jobs.add(job)
+
+                def finish(image, error, job=job, key=key):
+                    self.cover_jobs -= 1
+                    self.jobs.discard(job)
+                    self.remember_cover(key, QPixmap.fromImage(image) if not error else None)
+
+                job.signals.finished.connect(finish)
+                self.pool.start(job, -1)
+
+        shelf.visible_changed.connect(load)
+        timer.timeout.connect(load)
+        timer.start()
+
+    def remember_cover(self, key, cover):
+        self.covers.pop(key, None)
+        self.covers[key] = cover
+        if len(self.covers) > 96:
+            self.covers.pop(next(iter(self.covers)))
+
+    def pdf_cover(self, filename):
+        document = QPdfDocument(self)
+        try:
+            if document.load(str(self.store.directory / filename)) != QPdfDocument.Error.None_:
+                return None
+            if document.pageCount() == 0:
+                return None
+            points = document.pagePointSize(0)
+            if points.isEmpty():
+                return None
+            size = QSize(round(points.width()), round(points.height()))
+            size.scale(320, 460, Qt.AspectRatioMode.KeepAspectRatio)
+            return QPixmap.fromImage(document.render(0, size))
+        finally:
+            document.close()
+            document.deleteLater()
+
+    def updates(self):
+        self.collection("Updates", "view-history", "No saved manga",
+                        "Save manga from Discover to find their chapters here.", online=True)
+
+    def downloads(self):
+        self.collection("Downloads", "folder-download", "No downloads",
+                        "Import PDFs in Library to read them offline.", online=False)
+
+    def collection(self, title, icon, empty, hint, *, online):
+        back = self.updates if online else self.downloads
+        view = self.view(title, tab=title)
+        entries = [(ident, item) for ident, item in self.store.data["library"].items()
+                   if ("pdf" not in item) == online]
+        if not entries:
+            view.addWidget(empty_state(icon, empty, hint))
+            view.addStretch()
+            return
+        if online:
+            view.addWidget(label("Open a saved title to refresh its chapter list.", "Muted"))
+        listing = Shelf(lambda: self.canvas.dark)
+        listing.setAccessibleName(title)
+        for ident, item in reversed(entries):
+            listing.add_book(item, ident)
+        listing.itemActivated.connect(lambda item: self.open_saved(item.data(Qt.ItemDataRole.UserRole), back))
+        listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        listing.customContextMenuRequested.connect(
+            lambda pos: listing.itemAt(pos) and self.saved_menu(listing.itemAt(pos), back))
+        view.addWidget(listing, 1)
+        self.load_visible_covers(listing)
+
+    def settings(self):
+        view = self.view("Settings", tab="Settings")
+        sources, rows = panel()
+        rows.addWidget(button("Sources & repositories", lambda: self.sources(self.settings), "network-server"))
+        view.addWidget(sources)
+        view.addWidget(label("Appearance", "Section"))
+        glass, rows = panel()
+        choices = QHBoxLayout()
+        tones = QButtonGroup(glass)
+        for value, icon in (("Light", "weather-clear"), ("Dark", "weather-clear-night"),
+                            ("System", "preferences-desktop-theme")):
+            choice = button(value, lambda _, value=value: self.theme(value), icon)
+            choice.setCheckable(True)
+            choice.setChecked(self.store.data["theme"] == value)
+            tones.addButton(choice)
+            choices.addWidget(choice, 1)
+        rows.addLayout(choices)
+        view.addWidget(glass)
+        view.addWidget(label("Reading", "Section"))
+        glass, rows = panel()
+        for key, title, items in (
+            ("pdf_layout", "PDF layout", ["Single page", "Continuous"]),
+            ("direction", "Online reading direction", ["Left to right", "Right to left"]),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(label(title), 1)
+            picker = QComboBox()
+            picker.setAccessibleName(title)
+            picker.addItems(items)
+            picker.setCurrentIndex(self.store.data.get(key, 0))
+            picker.currentIndexChanged.connect(lambda index, key=key: self.set_preference(key, index))
+            row.addWidget(picker)
+            rows.addLayout(row)
+        view.addWidget(glass)
+        view.addStretch()
+
+    def set_preference(self, key, value):
+        self.store.data[key] = value
+        self.store.save()
 
     def import_pdf(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import PDF", filter="PDF files (*.pdf *.PDF)")
@@ -207,43 +518,46 @@ class Window(QMainWindow):
         except OSError as error:
             self.error(error)
 
-    def remove_title(self, selection):
+    def remove_title(self, selection, back=None):
         if selection and QMessageBox.question(self, "Remove title", "Remove this title and its saved position?") == QMessageBox.StandardButton.Yes:
             try:
                 self.store.remove(selection.data(Qt.ItemDataRole.UserRole))
-                self.library()
+                (back or self.library)()
             except OSError as error:
                 self.error(error)
 
-    def open_saved(self, ident):
+    def open_saved(self, ident, back=None):
+        back = back or self.library
         item = self.store.data["library"][ident]
         if "pdf" in item:
-            self.pdf_reader = PDFReader(self.view(item["title"], self.library), self.store, item)
+            self.pdf_reader = PDFReader(self.view(item["title"], back, reader=True), self.store, item, self.canvas.dark)
             if not self.pdf_reader.open():
                 self.error("Cannot open the imported PDF.")
-                self.library()
+                back()
         else:
             source = self.store.data["sources"].get(item["sourceID"])
             if not source:
                 self.error("Reinstall the source to read this title.")
                 return
-            self.title_page(source, item, self.library)
+            self.title_page(source, item, back)
 
-    def sources(self):
-        view = self.view("Sources & repositories")
-        view.addWidget(button("Add repository…", self.add_repository))
+    def sources(self, back=None):
+        view = self.view("Sources & repositories", back)
+        view.addWidget(button("Add repository…", lambda: self.add_repository(back), "list-add", primary=True),
+                       alignment=Qt.AlignmentFlag.AlignLeft)
+        view.addWidget(label("Repositories", "Section"))
         repos = self.store.data["repositories"]
         installed = self.store.data["sources"]
-        listing = QListWidget()
+        listing = QListWidget(objectName="Rows")
         listing.setAccessibleName("Repositories")
         for url, index in repos.items():
             add_row(listing, f'{index["name"]}  ·  {url}', url)
-        listing.itemActivated.connect(lambda item: self.extension_list(item.data(Qt.ItemDataRole.UserRole)))
+        listing.itemActivated.connect(lambda item: self.extension_list(item.data(Qt.ItemDataRole.UserRole), back))
         view.addWidget(listing, 1)
         view.addWidget(button("Open selected repository", lambda: listing.currentItem() and
-                              self.extension_list(listing.currentItem().data(Qt.ItemDataRole.UserRole))))
-        view.addWidget(label("Installed extensions"))
-        active = QListWidget()
+                              self.extension_list(listing.currentItem().data(Qt.ItemDataRole.UserRole), back)))
+        view.addWidget(label("Installed extensions", "Section"))
+        active = QListWidget(objectName="Rows")
         active.setAccessibleName("Installed extensions")
         for ident, entry in installed.items():
             manifest = entry["manifest"]
@@ -256,29 +570,29 @@ class Window(QMainWindow):
             ) == QMessageBox.StandardButton.Yes:
                 del installed[active.currentItem().data(Qt.ItemDataRole.UserRole)]
                 self.store.save()
-                self.sources()
+                self.sources(back)
 
         view.addWidget(button("Uninstall selected", uninstall))
 
-    def add_repository(self):
+    def add_repository(self, back):
         url, accepted = QInputDialog.getText(self, "Add repository", "HTTPS URL of repository.json")
         if accepted and url.strip():
-            self.refresh_repository(url.strip())
+            self.refresh_repository(url.strip(), back)
 
-    def refresh_repository(self, url):
+    def refresh_repository(self, url, back):
         def loaded(index):
             self.store.data["repositories"][url] = index
             self.store.save()
-            self.extension_list(url)
+            self.extension_list(url, back)
 
         self.async_run(lambda: backend.repository(url), loaded, "Downloading repository…")
 
-    def extension_list(self, url):
+    def extension_list(self, url, back):
         index = self.store.data["repositories"][url]
-        view = self.view(index["name"], self.sources)
+        view = self.view(index["name"], lambda: self.sources(back))
         view.addWidget(label(url))
         controls = QHBoxLayout()
-        controls.addWidget(button("Refresh index", lambda: self.refresh_repository(url)))
+        controls.addWidget(button("Refresh index", lambda: self.refresh_repository(url, back)))
 
         def remove():
             if QMessageBox.question(self, "Remove repository", "Remove this repository and its installed extensions?") != QMessageBox.StandardButton.Yes:
@@ -288,23 +602,23 @@ class Window(QMainWindow):
             for ident in [key for key, entry in installed.items() if entry["repository"] == url]:
                 del installed[ident]
             self.store.save()
-            self.sources()
+            self.sources(back)
 
         controls.addWidget(button("Remove repository", remove))
         controls.addStretch()
         view.addLayout(controls)
-        listing = QListWidget()
+        listing = QListWidget(objectName="Rows")
         installed = self.store.data["sources"]
         for manifest in index["extensions"]:
             current = installed.get(manifest["id"])
             status = f'  ·  Installed {current["manifest"]["version"]}' if current else ""
             add_row(listing, f'{manifest["name"]}  ·  {manifest["version"]}{status}', manifest)
-        listing.itemActivated.connect(lambda item: self.install_source(url, item.data(Qt.ItemDataRole.UserRole)))
+        listing.itemActivated.connect(lambda item: self.install_source(url, item.data(Qt.ItemDataRole.UserRole), back))
         view.addWidget(listing)
         view.addWidget(button("Review selected extension", lambda: listing.currentItem() and
-                              self.install_source(url, listing.currentItem().data(Qt.ItemDataRole.UserRole))))
+                              self.install_source(url, listing.currentItem().data(Qt.ItemDataRole.UserRole), back)))
 
-    def install_source(self, url, manifest):
+    def install_source(self, url, manifest, back):
         existing = self.store.data["sources"].get(manifest["id"])
         if existing and existing["repository"] != url:
             self.error("A different repository already provides the installed extension with this ID.")
@@ -326,26 +640,47 @@ class Window(QMainWindow):
                 raise ValueError("A different repository already provides this source.")
             self.store.data["sources"][manifest["id"]] = entry
             self.store.save()
-            self.extension_list(url)
+            self.extension_list(url, back)
 
         self.async_run(lambda: backend.install(url, manifest), installed, "Checking extension…")
 
     def discover(self):
-        view = self.view("Discover")
+        view = self.view("Discover", tab="Discover")
+        row = QHBoxLayout()
+        query = search_field("Search sources")
+        row.addWidget(query, 1)
+        row.addWidget(button("Manage sources", lambda: self.sources(self.discover), "network-server", primary=True))
+        view.addLayout(row)
         sources = self.store.data["sources"]
         if not sources:
-            view.addWidget(label("Install an extension from Sources to browse its catalog."))
-        for source in sources.values():
-            view.addWidget(button(source["manifest"]["name"], lambda _, entry=source: self.catalog(entry)))
-        view.addStretch()
+            view.addWidget(empty_state("network-server", "No sources", "Add a source to browse and save manga."))
+            query.setEnabled(False)
+            view.addStretch()
+            return
+        listing = QListWidget(objectName="Rows")
+        listing.setAccessibleName("Installed sources")
+        view.addWidget(listing, 1)
+        listing.itemActivated.connect(lambda item: self.catalog(item.data(Qt.ItemDataRole.UserRole)))
+
+        def filter_sources():
+            listing.clear()
+            for source in sources.values():
+                name = source["manifest"]["name"]
+                if query.text().casefold().strip() in name.casefold():
+                    add_row(listing, name, source)
+                    listing.item(listing.count() - 1).setIcon(sumi_icon("book"))
+        query.textChanged.connect(filter_sources)
+        filter_sources()
 
     def catalog(self, source, initial_query="", selection=None):
         view = self.view(source["manifest"]["name"], self.discover)
-        query = QLineEdit(initial_query, placeholderText="Search titles")
-        query.setAccessibleName("Search titles")
+        query = search_field("Search titles")
+        query.setText(initial_query)
         controls = QHBoxLayout()
         controls.addWidget(query, 1)
-        listing = QListWidget()
+        listing = Shelf(lambda: self.canvas.dark)
+        listing.setAccessibleName("Catalog covers")
+        self.load_visible_covers(listing, source)
         cursor = None
         current_query = initial_query
         options = selection or {}
@@ -371,10 +706,11 @@ class Window(QMainWindow):
                 existing = {listing.item(i).data(Qt.ItemDataRole.UserRole)["id"] for i in range(listing.count())}
                 for entry in result["titles"]:
                     if entry["id"] not in existing:
-                        add_row(listing, entry["title"], entry)
+                        listing.add_book(entry, entry)
                 cursor = result.get("nextPage")
                 next_button.setEnabled(bool(cursor))
-                self.statusBar().showMessage(f"{listing.count()} titles")
+                catalog_count.setText(f"{listing.count()} {'title' if listing.count() == 1 else 'titles'}")
+                listing.visible_changed.emit()
 
             self.async_run(lambda: backend.call(source, "search", **params), finished, "Searching…",
                            lambda: next_button.setEnabled(bool(cursor) and more),
@@ -388,16 +724,21 @@ class Window(QMainWindow):
 
             self.async_run(lambda: backend.call(source, "filters"), show, "Loading filters…")
 
-        controls.addWidget(button("Search", lambda: load()))
-        controls.addWidget(button("Filters…", filter_dialog))
+        controls.addWidget(button("Search", lambda: load(), "edit-find", primary=True))
+        controls.addWidget(button("Filters…", filter_dialog, "view-filter"))
         query.returnPressed.connect(load)
         listing.itemActivated.connect(lambda item: self.title_page(
             source, item.data(Qt.ItemDataRole.UserRole),
             lambda: self.catalog(source, current_query, options)))
         view.addLayout(controls)
+        footer = QHBoxLayout()
+        catalog_count = label("", "Muted")
+        footer.addWidget(catalog_count)
+        footer.addStretch()
         view.addWidget(listing, 1)
         next_button = button("Load more", lambda: load(True))
-        view.addWidget(next_button)
+        footer.addWidget(next_button)
+        view.addLayout(footer)
         load()
 
     def title_page(self, source, item, back):
@@ -407,23 +748,45 @@ class Window(QMainWindow):
         key = hashlib.sha256(json.dumps([source_id, ident]).encode()).hexdigest()
         library = self.store.data["library"]
         synopsis = item.get("synopsis")
+        detail, header = panel()
+        info = QHBoxLayout()
+        thumbnail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        thumbnail.setFixedSize(87, 120)
+        thumbnail.setPixmap(sumi_icon("book").pixmap(45, 45))
+        info.addWidget(thumbnail)
+        facts = QVBoxLayout()
+        facts.addWidget(label(item.get("genre") or source["manifest"]["name"], "Accent"))
         if item.get("author"):
-            view.addWidget(label(item["author"]))
+            facts.addWidget(label(item["author"], "Muted"))
         if synopsis:
-            summary = QScrollArea(widgetResizable=True)
-            summary.setMaximumHeight(120)
-            summary.setWidget(label(synopsis))
-            view.addWidget(summary)
-        listing = QListWidget()
-        resume = button("Resume", lambda: open_chapter(resume_index))
+            summary = QScrollArea(widgetResizable=True, objectName="Summary")
+            summary.setMaximumHeight(84)
+            summary.viewport().setObjectName("SummaryViewport")
+            summary.viewport().setAutoFillBackground(False)
+            description = label(synopsis, "Muted")
+            summary.setWidget(description)
+            description.setAutoFillBackground(False)
+            facts.addWidget(summary, 1)
+        info.addLayout(facts, 1)
+        header.addLayout(info)
+        view.addWidget(detail)
+        cover_url = item.get("cover")
+        if cover_url:
+            cover = self.covers.get((source["manifest"]["id"], cover_url))
+            if cover is not None and not cover.isNull():
+                thumbnail.setPixmap(cover.scaled(thumbnail.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                 Qt.TransformationMode.SmoothTransformation))
+        listing = QListWidget(objectName="Rows")
+        resume = button("Continue reading", lambda: open_chapter(resume_index), "go-next", primary=True)
         resume.setEnabled(False)
-        save_button = button("Saved in library" if key in library else "Save to library", lambda: save())
+        save_button = button("Saved in library" if key in library else "Save to library", lambda: save(), "bookmark-new")
         save_button.setEnabled(key not in library)
         row = QHBoxLayout()
         row.addWidget(save_button)
         row.addWidget(resume)
         row.addStretch()
         view.addLayout(row)
+        view.addWidget(label("Chapters", "Section"))
         view.addWidget(listing, 1)
         resume_index = None
         chapters = []
@@ -438,7 +801,8 @@ class Window(QMainWindow):
             if not chapters:
                 return
             reader = OnlineReader(self, source, ident, chapters, index, library.get(key),
-                                  lambda: self.title_page(source, item, back))
+                                  lambda: self.title_page(source, item, back),
+                                  rtl=bool(self.store.data.get("direction", 0)))
             reader.open()
 
         def display(entries):
@@ -554,23 +918,31 @@ def shortcuts(widget, previous, following):
 
 
 class PDFReader:
-    def __init__(self, view, store, item):
+    def __init__(self, view, store, item, dark):
         self.store = store
         self.item = item
-        self.view = QPdfView()
+        self.view = QPdfView(objectName="Reader")
+        palette = self.view.palette()
+        paper_background = QColor("#0e1c2a" if dark else "#d7eaf1")
+        for role in (QPalette.ColorRole.Dark, QPalette.ColorRole.Mid, QPalette.ColorRole.Base):
+            palette.setColor(role, paper_background)
+        self.view.setPalette(palette)
         self.document = QPdfDocument(self.view)
         self.view.setDocument(self.document)
         self.view.setZoomMode(QPdfView.ZoomMode.FitInView)
         self.nav = self.view.pageNavigator()
         self.counter = label()
+        bar, bar_layout = panel("ReaderBar")
         controls = QHBoxLayout()
-        controls.addWidget(button("Previous page", lambda: self.step(-1)))
+        controls.addWidget(button("Previous page", lambda: self.step(-1), "go-previous"))
         controls.addWidget(self.counter)
-        controls.addWidget(button("Next page", lambda: self.step(1)))
+        controls.addWidget(button("Next page", lambda: self.step(1), "go-next"))
         controls.addStretch()
         mode = QComboBox()
         mode.setAccessibleName("Page layout")
         mode.addItems(["Single page", "Continuous"])
+        mode.setCurrentIndex(self.store.data.get("pdf_layout", 0))
+        self.view.setPageMode(QPdfView.PageMode.MultiPage if mode.currentIndex() else QPdfView.PageMode.SinglePage)
         mode.currentIndexChanged.connect(lambda index: self.view.setPageMode(
             QPdfView.PageMode.MultiPage if index else QPdfView.PageMode.SinglePage))
         zoom = QComboBox()
@@ -579,8 +951,9 @@ class PDFReader:
         zoom.currentIndexChanged.connect(self.zoom)
         controls.addWidget(mode)
         controls.addWidget(zoom)
-        view.addLayout(controls)
+        bar_layout.addLayout(controls)
         view.addWidget(self.view, 1)
+        view.addWidget(bar)
         shortcuts(self.view, lambda: self.step(-1), lambda: self.step(1))
         self.view.setFocus()
 
@@ -601,9 +974,9 @@ class PDFReader:
         if self.document.pageCount() == 0:
             return
         self.counter.setText(f"{page + 1} / {self.document.pageCount()}")
-        if self.item["page"] != page:
-            self.item["page"] = page
-            self.store.save()
+        self.item.update(page=page, last_page=page, page_count=self.document.pageCount(),
+                         last_read=time(), finished=page + 1 == self.document.pageCount())
+        self.store.save()
 
     def step(self, delta):
         page = self.nav.currentPage() + delta
@@ -618,7 +991,7 @@ class PDFReader:
             self.view.setZoomFactor((1.0, 1.5, 2.0)[index - 2])
 
 
-def decode_image(source, url):
+def decode_image(source, url, *, thumbnail=False):
     data = backend.image(source, url)
     buffer = QBuffer()
     buffer.setData(data)
@@ -628,7 +1001,10 @@ def decode_image(source, url):
     pixels = image_size.width() * image_size.height()
     if not image_size.isValid() or pixels <= 0:
         raise ValueError("The server did not return a readable page image.")
-    if pixels > 32_000_000 or image_size.width() > 2800:
+    if thumbnail:
+        image_size.scale(400, 560, Qt.AspectRatioMode.KeepAspectRatio)
+        reader.setScaledSize(image_size)
+    elif pixels > 32_000_000 or image_size.width() > 2800:
         scale = min((32_000_000 / pixels) ** .5, 2800 / image_size.width())
         reader.setScaledSize(QSize(max(1, int(image_size.width() * scale)),
                                   max(1, int(image_size.height() * scale))))
@@ -650,37 +1026,46 @@ class OnlineReader:
         self.initial_zoom = zoom
 
     def open(self):
-        view = self.window.view(self.chapter["title"], self.back)
+        view = self.window.view(self.chapter["title"], self.back, reader=True)
+        bar, bar_layout = panel("ReaderBar")
         row = QHBoxLayout()
-        previous = button("Previous chapter", lambda: self.open_chapter(-1))
+        previous = button("Previous chapter", lambda: self.open_chapter(-1), "go-first")
         previous.setEnabled(self.chapter_index > 0)
-        following = button("Next chapter", lambda: self.open_chapter(1))
+        following = button("Next chapter", lambda: self.open_chapter(1), "go-last")
         following.setEnabled(self.chapter_index + 1 < len(self.chapters))
         row.addWidget(previous)
-        row.addWidget(button("Previous page", lambda: self.go(self.page - 1)))
-        self.counter = label()
+        row.addStretch()
+        row.addWidget(button("Previous page", lambda: self.go(self.page - 1), "go-previous"))
+        self.counter = label("", "Accent")
         row.addWidget(self.counter)
-        row.addWidget(button("Next page", lambda: self.go(self.page + 1)))
+        row.addWidget(button("Next page", lambda: self.go(self.page + 1), "go-next"))
+        row.addStretch()
         row.addWidget(following)
-        row.addWidget(button("Retry", lambda: self.go(self.page)))
         self.zoom = QComboBox()
         self.zoom.setAccessibleName("Page zoom")
         self.zoom.addItems(["Fit width", "Fit page", "100%", "150%", "200%"])
         self.zoom.setCurrentIndex(self.initial_zoom)
         self.zoom.currentIndexChanged.connect(self.display)
-        row.addWidget(self.zoom)
         direction = QComboBox()
         direction.setAccessibleName("Reading direction")
         direction.addItems(["Left to right", "Right to left"])
         direction.setCurrentIndex(int(self.rtl))
         direction.currentIndexChanged.connect(lambda index: setattr(self, "rtl", bool(index)))
-        row.addWidget(direction)
-        view.addLayout(row)
-        self.scroll = QScrollArea(widgetResizable=True)
+        tools = QHBoxLayout()
+        tools.addWidget(self.zoom)
+        tools.addWidget(direction)
+        tools.addStretch()
+        view.itemAt(0).layout().addLayout(tools)
+        bar_layout.addLayout(row)
+        self.scroll = QScrollArea(widgetResizable=True, objectName="Reader")
         self.picture = QLabel(alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.picture.setTextFormat(Qt.TextFormat.PlainText)
         self.scroll.setWidget(self.picture)
         view.addWidget(self.scroll, 1)
+        self.retry = button("Retry", lambda: self.go(self.page), "view-refresh")
+        self.retry.hide()
+        bar_layout.addWidget(self.retry, alignment=Qt.AlignmentFlag.AlignHCenter)
+        view.addWidget(bar)
         shortcuts(self.scroll, lambda: self.go(self.page + (1 if self.rtl else -1)),
                   lambda: self.go(self.page + (-1 if self.rtl else 1)))
         self.scroll.setFocus()
@@ -712,6 +1097,7 @@ class OnlineReader:
             return
         self.page = page
         self.image = None
+        self.retry.hide()
         self.picture.setText("Loading page…")
         self.picture.setMinimumSize(0, 0)
         self.counter.setText(f"{page + 1} / {len(self.pages)}")
@@ -724,12 +1110,15 @@ class OnlineReader:
             self.display()
             if self.saved is not None:
                 self.saved.setdefault("positions", {})[self.chapter["id"]] = page
-                self.saved["chapter"] = self.chapter["id"]
+                self.saved.update(chapter=self.chapter["id"], last_page=page, page_count=len(self.pages),
+                                  last_read=time(), finished=self.chapter_index + 1 == len(self.chapters)
+                                  and page + 1 == len(self.pages))
                 self.window.store.save()
 
         def failed():
             if page == self.page:
-                self.picture.setText("Page unavailable. Use Retry to load it again.")
+                self.picture.setText("Page unavailable.")
+                self.retry.show()
 
         self.window.async_run(lambda: decode_image(self.source, self.pages[page]), loaded,
                               "Downloading page…", failed, current=lambda: page == self.page)
@@ -761,10 +1150,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Sumi")
     app.setDesktopFileName("com.sumi.reader")
-    logo = backend.ROOT / "sumi-logo.png"
-    if not logo.exists():
-        logo = backend.ROOT.parent / "Sources/Sumi/Resources/sumi-logo.png"
-    app.setWindowIcon(QIcon(str(logo)))
+    app.setWindowIcon(QIcon(str(logo_path())))
     if not shutil.which("node") or not backend.RUNTIME.is_file():
         QMessageBox.critical(None, "Sumi", "Install Node.js and build the runtime with npm ci and npm run build.")
         return 1

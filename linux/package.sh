@@ -11,7 +11,7 @@ stage=$(mktemp -d "$root/linux/build/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 target="$stage/$name"
 mkdir -p "$target/build" "$target/licenses"
-cp "$root/linux/"backend.py "$root/linux/"sumi.py "$root/linux/"VERSION "$target/"
+cp "$root/linux/"appearance.py "$root/linux/"backend.py "$root/linux/"sumi.py "$root/linux/"VERSION "$target/"
 cp "$root/linux/build/"dom.js "$root/linux/build/"runtime.cjs "$target/build/"
 cp "$root/docs/linux.md" "$target/README.md"
 cp "$root/Sources/Sumi/Resources/sumi-logo.png" "$target/"

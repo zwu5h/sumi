@@ -8,6 +8,7 @@ from PySide6.QtGui import QPageLayout, QPageSize, QPainter, QPdfWriter
 from PySide6.QtWidgets import QApplication
 
 import backend
+from appearance import Shelf
 from sumi import Window
 
 
@@ -32,8 +33,17 @@ def test_pdf(app):
         path.unlink()
         item = store.data["library"][ident]
         window = Window(store)
+        window.resize(760, 590)
         window.show()
+        app.processEvents()
+        assert window.nav["Library"].isChecked()
+        assert all(not control.icon().isNull() for control in window.nav.values())
+        window.nav["Downloads"].click()
+        assert window.nav["Downloads"].isChecked()
+        shelf = window.content.findChild(Shelf)
+        assert shelf is not None and shelf.count() == 1
         window.open_saved(ident)
+        assert not window.sidebar.isVisible()
         reader = window.pdf_reader
         app.processEvents()
         assert reader.document.pageCount() == 2
